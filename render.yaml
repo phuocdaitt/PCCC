@@ -2,7 +2,7 @@
 # (dán chuỗi kết nối vào DATABASE_URL khi tạo Blueprint).
 services:
   - type: web
-    name: pccc-backend
+    name: pccc-api-phuocdai
     runtime: docker
     plan: free
     region: singapore
@@ -19,7 +19,7 @@ services:
       - key: GEMINI_API_KEY
         sync: false
       - key: PCCC_ALLOWED_ORIGINS
-        sync: false
+        value: https://pccc-phuocdai.netlify.app
       - key: JWT_SECRET
         generateValue: true
       - key: PCCC_ADMIN_USERNAME
