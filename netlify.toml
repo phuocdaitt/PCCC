@@ -1,0 +1,30 @@
+# Netlify: build và host frontend React/Vite.
+# Backend FastAPI chạy trên Render (xem render.yaml); địa chỉ backend được
+# nhúng lúc build qua VITE_API_BASE_URL.
+[build]
+  base = "frontend"
+  command = "npm run build"
+  publish = "dist"
+
+[build.environment]
+  NODE_VERSION = "20"
+  VITE_API_BASE_URL = "https://pccc-backend.onrender.com"
+  VITE_ENABLE_CODE_PROTECTION = "false"
+
+[[redirects]]
+  from = "/*"
+  to = "/index.html"
+  status = 200
+
+[[headers]]
+  for = "/*"
+  [headers.values]
+    X-Content-Type-Options = "nosniff"
+    X-Frame-Options = "DENY"
+    Referrer-Policy = "strict-origin-when-cross-origin"
+    Permissions-Policy = "geolocation=(), microphone=(), camera=()"
+
+[[headers]]
+  for = "/assets/*"
+  [headers.values]
+    Cache-Control = "public, max-age=31536000, immutable"
