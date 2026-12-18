@@ -1,0 +1,184 @@
+# =========================================================
+# PCCC Project - Root .gitignore
+# Python / FastAPI + React / Vite + Docker
+# =========================================================
+
+# -------------------------
+# Secrets / environment
+# -------------------------
+~$*
+.env
+.env.*
+!.env.example
+
+*.key
+*.pem
+*.p12
+*.pfx
+secrets/
+credentials/
+
+# -------------------------
+# Python
+# -------------------------
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+.venv/
+venv/
+env/
+ENV/
+
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+coverage.xml
+
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# -------------------------
+# Node / React / Vite
+# -------------------------
+node_modules/
+frontend/node_modules/
+
+frontend/dist/
+frontend/build/
+.vite/
+frontend/.vite/
+
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+
+# -------------------------
+# Docker / local runtime
+# -------------------------
+docker-compose.override.yml
+docker-compose.override.yaml
+compose.override.yml
+compose.override.yaml
+
+# Local runtime/generated application data
+backend/data/uploads/
+backend/data/drawings/
+backend/data/legal_db/
+
+# Generated fonts downloaded at runtime
+backend/data/Roboto-Regular.ttf
+backend/data/Roboto-Medium.ttf
+
+# -------------------------
+# Logs / temporary files
+# -------------------------
+*.log
+logs/
+tmp/
+temp/
+*.tmp
+*.temp
+*.bak
+*.swp
+*.swo
+
+# -------------------------
+# Databases / local dumps
+# -------------------------
+*.db
+*.sqlite
+*.sqlite3
+*.dump
+*.sql.gz
+
+# -------------------------
+# IDE / editor
+# -------------------------
+.vscode/
+.idea/
+*.code-workspace
+
+# -------------------------
+# OS files
+# -------------------------
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# -------------------------
+# TypeScript
+# -------------------------
+*.tsbuildinfo
+
+# -------------------------
+# Misc
+# -------------------------
+.cache/
+.parcel-cache/
+
+# Sinh tự động bởi scripts/run_all_tests.sh
+frontend/tests/fixtures.json
+frontend/tests/.ui_test_out.cjs
+
+# Local dev starter script & local agent rules/skills
+start-dev.bat
+.agents/
+.codex/
+.github/skills/
+.github/agents/
+.github/hooks/
+AGENTS.md
+skills-lock.json
+graphify-out/
+
+# Kịch bản kiểm thử, tài liệu UAT & audit scripts tạm thời
+audit_full_79_results.json
+b_k_ch_b_n_ki_m_th_*.md
+build_execution_report_doc.py
+build_testcase_doc.py
+run_79_audit.py
+testcase_data.py
+backend/tests/test_def_improvements.py
+backend/tests/test_rag_pipeline.py
+backend/tests/test_document_upload_integration.py
+backend/tests/verify_search_rag.py
+Bao_Cao_Ket_Qua_*.docx
+
+Ke_hoach_Rut_Gon_14_Ngay_PCCC.docx
+docs/Ke_hoach_Rut_Gon_14_Ngay_PCCC.docx
+Tai_Lieu_Test_Case_*.docx
+docs/Tai_Lieu_Test_Case_*.docx
+~$_hoach_Rut_Gon_14_Ngay_PCCC.docx
+~$*.docx
+frontend/e2e/
+frontend/playwright.config.ts
+frontend/tests/day2_document_rbac_test.tsx
+frontend/test-results/
+frontend/playwright-report/
+frontend/blob-report/
+test-results/
+playwright-report/
+blob-report/
+.playwright/
+
+
+
