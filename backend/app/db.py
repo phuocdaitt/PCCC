@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from sqlalchemy.orm import DeclarativeBase
 
 import ssl
+import uuid
 from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
 
 from app.config import DATABASE_URL
@@ -34,6 +35,9 @@ def _build_engine_options(raw_url: str):
     query_params = parse_qs(parsed.query)
     sslmode = query_params.pop("sslmode", [None])[0]
     ssl_param = query_params.pop("ssl", [None])[0]
+    # asyncpg không nhận các tham số libpq này (Neon thêm channel_binding mặc định).
+    for _unsupported in ("channel_binding", "options", "application_name", "connect_timeout"):
+        query_params.pop(_unsupported, None)
 
     new_query = urlencode(query_params, doseq=True)
     clean_url = urlunparse((
@@ -63,6 +67,12 @@ def _build_engine_options(raw_url: str):
         connect_args["ssl"] = ctx
     else:
         connect_args["ssl"] = False
+
+    # PgBouncer ở chế độ transaction (Neon "-pooler", Supabase pooler) không hỗ trợ
+    # prepared statement đặt tên của asyncpg: tắt statement cache.
+    if "pooler" in host or os.environ.get("PCCC_DB_PGBOUNCER") == "true":
+        connect_args["statement_cache_size"] = 0
+        connect_args["prepared_statement_name_func"] = lambda: f"__asyncpg_{uuid.uuid4().hex}__"
 
     options = {
         "connect_args": connect_args,
