@@ -84,6 +84,13 @@ def _build_engine_options(raw_url: str):
 
 
 CLEAN_DATABASE_URL, _options = _build_engine_options(DATABASE_URL)
+if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+    # Serverless: mỗi lần gọi có thể là một instance mới; không giữ pool kết nối.
+    from sqlalchemy.pool import NullPool
+
+    for _k in ("pool_timeout", "pool_size", "max_overflow"):
+        _options.pop(_k, None)
+    _options["poolclass"] = NullPool
 engine = create_async_engine(CLEAN_DATABASE_URL, echo=False, pool_pre_ping=True, **_options)
 AsyncSessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 

@@ -1,38 +1,44 @@
 """Realtime change notifications over Server-Sent Events (SSE).
 
 Every successful write request (POST/PUT/PATCH/DELETE) on a data resource is
-published to all connected browsers as a small JSON event. The browser then
-re-fetches the affected resource through the normal authorised REST endpoints,
-so the event itself never carries business data.
+appended to the ``realtime_events`` table. Each SSE connection polls that
+table for rows newer than the last id it delivered and forwards them to the
+browser, which then re-fetches the affected resource through the normal
+authorised REST endpoints (events never carry business data).
 
-The bus is in-process, which matches the single-worker uvicorn deployment
-(see entrypoint.sh). Scaling to several workers would require swapping the bus
-for PostgreSQL LISTEN/NOTIFY or Redis pub/sub.
+Using PostgreSQL as the event log keeps realtime working when the backend runs
+as several serverless instances (Vercel): an event written by one instance is
+seen by streams served from any other instance. Streams are closed after
+``STREAM_MAX_SECONDS`` and the client reconnects with ``?since=<last id>``, so
+no event is lost across reconnects.
 """
 from __future__ import annotations
 
 import asyncio
 import json
 import logging
+import os
 import re
 import time
-from typing import Optional, Set
+from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from app.auth import compute_password_fingerprint, decode_access_token
-from app.db import AsyncSessionLocal
+from app.db import AsyncSessionLocal, engine
 from app.db_models import User
 
 logger = logging.getLogger("pccc.realtime")
 
+POLL_SECONDS = float(os.environ.get("PCCC_REALTIME_POLL_SECONDS", "2"))
 HEARTBEAT_SECONDS = 20
-MAX_QUEUE = 100
+_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+STREAM_MAX_SECONDS = int(os.environ.get("PCCC_REALTIME_MAX_SECONDS", "240" if _SERVERLESS else "1800"))
+RETENTION_HOURS = 24
 WRITE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 
-# Read-only POST endpoints that do not change stored data.
 _IGNORED_PATHS = (
     "/api/auth/login",
     "/api/auth/login-json",
@@ -41,53 +47,40 @@ _IGNORED_PATHS = (
     "/api/report/",
     "/api/realtime",
 )
-
 _SESSION_ID_RE = re.compile(r"^/api/sessions/([^/]+)")
 
-
-class _Subscriber:
-    __slots__ = ("queue", "user_id", "role")
-
-    def __init__(self, user_id: str, role: str) -> None:
-        self.queue: asyncio.Queue[str] = asyncio.Queue(maxsize=MAX_QUEUE)
-        self.user_id = user_id
-        self.role = role
+_table_ready = False
+_table_lock = asyncio.Lock()
+_last_cleanup = 0.0
 
 
-class RealtimeBus:
-    def __init__(self) -> None:
-        self._subs: Set[_Subscriber] = set()
-
-    def subscribe(self, user_id: str, role: str) -> _Subscriber:
-        sub = _Subscriber(user_id, role)
-        self._subs.add(sub)
-        return sub
-
-    def unsubscribe(self, sub: _Subscriber) -> None:
-        self._subs.discard(sub)
-
-    @property
-    def client_count(self) -> int:
-        return len(self._subs)
-
-    def publish(self, event: dict, *, owner_id: Optional[str] = None) -> None:
-        """Send event to every subscriber. Session events go to the owner and admins only."""
-        payload = json.dumps(event, ensure_ascii=False)
-        for sub in list(self._subs):
-            if owner_id and sub.role != "admin" and sub.user_id != owner_id:
-                continue
-            try:
-                sub.queue.put_nowait(payload)
-            except asyncio.QueueFull:
-                # Slow client: drop the oldest event and tell it to resync everything.
-                try:
-                    sub.queue.get_nowait()
-                    sub.queue.put_nowait(json.dumps({"topic": "resync"}))
-                except (asyncio.QueueEmpty, asyncio.QueueFull):
-                    pass
-
-
-bus = RealtimeBus()
+async def ensure_table() -> None:
+    global _table_ready
+    if _table_ready:
+        return
+    async with _table_lock:
+        if _table_ready:
+            return
+        async with engine.begin() as conn:
+            if conn.dialect.name == "postgresql":
+                await conn.execute(text(
+                    "CREATE TABLE IF NOT EXISTS realtime_events ("
+                    " id BIGSERIAL PRIMARY KEY,"
+                    " topic VARCHAR(32) NOT NULL,"
+                    " owner_id VARCHAR(32),"
+                    " payload TEXT NOT NULL,"
+                    " created_at TIMESTAMPTZ NOT NULL DEFAULT now())"
+                ))
+            else:  # SQLite (tests)
+                await conn.execute(text(
+                    "CREATE TABLE IF NOT EXISTS realtime_events ("
+                    " id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                    " topic VARCHAR(32) NOT NULL,"
+                    " owner_id VARCHAR(32),"
+                    " payload TEXT NOT NULL,"
+                    " created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP)"
+                ))
+        _table_ready = True
 
 
 def classify_write(method: str, path: str) -> Optional[dict]:
@@ -98,16 +91,33 @@ def classify_write(method: str, path: str) -> Optional[dict]:
         return None
     if path.startswith("/api/documents"):
         return {"topic": "documents"}
-    if path.startswith("/api/auth/users") or path.startswith("/api/auth/register") or path.startswith("/api/auth/me"):
+    if path.startswith(("/api/auth/users", "/api/auth/register", "/api/auth/me")):
         return {"topic": "users"}
     m = _SESSION_ID_RE.match(path)
     if m:
         return {"topic": "sessions", "sessionId": m.group(1), "action": "delete" if method == "DELETE" else "update"}
     if path.startswith("/api/sessions"):
         return {"topic": "sessions", "action": "create"}
-    if path.startswith("/api/chat") or path.startswith("/api/ocr"):
+    if path.startswith(("/api/chat", "/api/ocr")):
         return {"topic": "sessions", "action": "update"}
     return None
+
+
+async def publish(event: dict, *, owner_id: Optional[str] = None) -> None:
+    """Append an event. Session events are delivered to their owner and admins only."""
+    global _last_cleanup
+    await ensure_table()
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("INSERT INTO realtime_events (topic, owner_id, payload) VALUES (:t, :o, :p)"),
+            {"t": event["topic"], "o": owner_id, "p": json.dumps(event, ensure_ascii=False)},
+        )
+        now = time.time()
+        if now - _last_cleanup > 600 and conn.dialect.name == "postgresql":
+            _last_cleanup = now
+            await conn.execute(text(
+                f"DELETE FROM realtime_events WHERE created_at < now() - interval '{RETENTION_HOURS} hours'"
+            ))
 
 
 async def realtime_publish_middleware(request: Request, call_next):
@@ -123,15 +133,12 @@ async def realtime_publish_middleware(request: Request, call_next):
                         actor_id = decode_access_token(auth[7:].strip(), allow_grace_seconds=300).get("sub")
                     except HTTPException:
                         actor_id = None
-                event.update(
-                    {
-                        "actorId": actor_id,
-                        "clientId": request.headers.get("x-client-id", "")[:64],
-                        "ts": int(time.time() * 1000),
-                    }
-                )
-                owner = actor_id if event["topic"] == "sessions" else None
-                bus.publish(event, owner_id=owner)
+                event.update({
+                    "actorId": actor_id,
+                    "clientId": request.headers.get("x-client-id", "")[:64],
+                    "ts": int(time.time() * 1000),
+                })
+                await publish(event, owner_id=actor_id if event["topic"] == "sessions" else None)
     except Exception:  # noqa: BLE001 - realtime must never break the API response
         logger.exception("Realtime publish failed")
     return response
@@ -155,37 +162,61 @@ async def _authenticate(request: Request) -> tuple[User, int]:
     return user, int(payload.get("exp", 0))
 
 
+async def _fetch_since(last_id: int, user: User) -> list[tuple[int, str]]:
+    async with engine.connect() as conn:
+        rows = (await conn.execute(
+            text(
+                "SELECT id, payload FROM realtime_events WHERE id > :last"
+                " AND (owner_id IS NULL OR owner_id = :uid OR :is_admin)"
+                " ORDER BY id LIMIT 100"
+            ),
+            {"last": last_id, "uid": user.id, "is_admin": user.role == "admin"},
+        )).all()
+    return [(int(r[0]), r[1]) for r in rows]
+
+
+async def _max_id() -> int:
+    async with engine.connect() as conn:
+        return int((await conn.execute(text("SELECT COALESCE(MAX(id), 0) FROM realtime_events"))).scalar() or 0)
+
+
 @router.get("/stream")
 async def stream(request: Request) -> StreamingResponse:
     user, exp = await _authenticate(request)
-    sub = bus.subscribe(user.id, user.role)
+    await ensure_table()
+    raw_since = request.query_params.get("since") or request.headers.get("last-event-id") or ""
+    last_id = int(raw_since) if raw_since.isdigit() else await _max_id()
 
     async def gen():
-        try:
-            yield "retry: 3000\n\n"
-            yield f"event: ready\ndata: {json.dumps({'userId': user.id})}\n\n"
-            while True:
-                if await request.is_disconnected():
-                    break
-                # Close when the access token expires: the client reconnects with a refreshed token.
-                if exp and time.time() >= exp:
-                    yield "event: reauth\ndata: {}\n\n"
-                    break
-                try:
-                    data = await asyncio.wait_for(sub.queue.get(), timeout=HEARTBEAT_SECONDS)
-                    yield f"event: change\ndata: {data}\n\n"
-                except asyncio.TimeoutError:
-                    yield ": ping\n\n"
-        finally:
-            bus.unsubscribe(sub)
+        nonlocal last_id
+        started = time.monotonic()
+        last_beat = started
+        yield "retry: 2000\n\n"
+        yield f"id: {last_id}\nevent: ready\ndata: {json.dumps({'userId': user.id, 'lastId': last_id})}\n\n"
+        while True:
+            if await request.is_disconnected():
+                break
+            now = time.monotonic()
+            if now - started > STREAM_MAX_SECONDS or (exp and time.time() >= exp):
+                yield "event: reconnect\ndata: {}\n\n"
+                break
+            try:
+                rows = await _fetch_since(last_id, user)
+            except Exception:  # noqa: BLE001
+                logger.exception("Realtime poll failed")
+                rows = []
+            for row_id, payload in rows:
+                last_id = row_id
+                yield f"id: {row_id}\nevent: change\ndata: {payload}\n\n"
+            if rows:
+                last_beat = now
+            elif now - last_beat > HEARTBEAT_SECONDS:
+                last_beat = now
+                yield ": ping\n\n"
+            await asyncio.sleep(POLL_SECONDS)
 
     return StreamingResponse(
         gen(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no", "Connection": "keep-alive"},
+        headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"},
     )
-
-
-@router.get("/status")
-async def realtime_status() -> dict:
-    return {"clients": bus.client_count}

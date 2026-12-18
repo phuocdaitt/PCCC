@@ -1,6 +1,7 @@
 """FastAPI backend v2 cho hệ thống Chatbot AI Tư vấn PCCC (self-hosted).
 Kiến trúc MVC / Modular Routers (Tách nhỏ routers, services, utils).
 """
+import asyncio
 import logging
 from typing import Dict
 from fastapi import FastAPI, Request
@@ -104,13 +105,39 @@ async def security_headers_middleware(request: Request, call_next):
     return response
 
 
+_init_done = False
+_init_lock = asyncio.Lock()
+
+
+async def _ensure_initialized() -> None:
+    """Khởi tạo CSDL + dữ liệu mẫu đúng một lần mỗi tiến trình. Trên Vercel,
+    sự kiện startup có thể không chạy nên hàm này cũng được gọi lười ở request đầu."""
+    global _init_done
+    if _init_done:
+        return
+    async with _init_lock:
+        if _init_done:
+            return
+        await init_db()
+        await seed_initial_data()
+        await realtime.ensure_table()
+        _init_done = True
+        asyncio.create_task(ensure_fonts_exist())
+
+
+@app.middleware("http")
+async def lazy_init_middleware(request: Request, call_next):
+    if not _init_done and request.url.path.startswith("/api/") and request.url.path != "/api/health":
+        await _ensure_initialized()
+    return await call_next(request)
+
+
 @app.on_event("startup")
 async def _startup() -> None:
-    import asyncio
-    await init_db()
-    await seed_initial_data()
-    # Chạy nạp font trong tác vụ nền để không làm nghẽn khởi động Uvicorn
-    asyncio.create_task(ensure_fonts_exist())
+    try:
+        await _ensure_initialized()
+    except Exception:  # noqa: BLE001 - để request đầu tiên thử lại
+        logger.exception("Khởi tạo lúc startup thất bại; sẽ thử lại ở request đầu tiên.")
 
 
 # Đăng ký các Router theo mô hình MVC / Modular Architecture

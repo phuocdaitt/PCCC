@@ -25,7 +25,9 @@ if load_dotenv is not None:
     load_dotenv(BASE_DIR / ".env", override=False)
     load_dotenv(BASE_DIR.parent / ".env", override=False)
 
-DATA_DIR = Path(os.environ.get("PCCC_DATA_DIR", str(BASE_DIR / "data")))
+# Vercel/serverless: hệ thống file chỉ đọc, trừ /tmp.
+IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
+DATA_DIR = Path(os.environ.get("PCCC_DATA_DIR") or ("/tmp/pccc" if IS_SERVERLESS else str(BASE_DIR / "data")))
 UPLOADS_DIR = DATA_DIR / "uploads"
 LEGAL_DB_DIR = DATA_DIR / "legal_db"
 DRAWINGS_DIR = DATA_DIR / "drawings"  # bản vẽ upload để OCR
@@ -33,7 +35,7 @@ DRAWINGS_DIR = DATA_DIR / "drawings"  # bản vẽ upload để OCR
 for _d in (DATA_DIR, UPLOADS_DIR, LEGAL_DB_DIR, DRAWINGS_DIR):
     _d.mkdir(parents=True, exist_ok=True)
 
-FONT_DIR = BASE_DIR / "fonts" if (BASE_DIR / "fonts").exists() else BASE_DIR / "data"
+FONT_DIR = BASE_DIR / "fonts" if (BASE_DIR / "fonts").exists() else DATA_DIR
 REGULAR_FONT_PATH = FONT_DIR / "Roboto-Regular.ttf"
 BOLD_FONT_PATH = FONT_DIR / "Roboto-Medium.ttf"
 

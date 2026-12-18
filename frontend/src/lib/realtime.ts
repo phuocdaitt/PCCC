@@ -24,6 +24,7 @@ let controller: AbortController | null = null;
 let running = false;
 let connected = false;
 let hadConnection = false;
+let lastEventId = "";
 
 function setStatus(value: boolean) {
   if (connected === value) return;
@@ -39,14 +40,15 @@ function emit(evt: RealtimeEvent) {
   window.dispatchEvent(new CustomEvent<RealtimeEvent>(REALTIME_EVENT, { detail: evt }));
 }
 
-async function connectOnce(signal: AbortSignal): Promise<"retry" | "stop"> {
+async function connectOnce(signal: AbortSignal): Promise<"retry" | "stop" | "again"> {
   let token = getToken();
   if (!token) return "stop";
   if (shouldRefreshToken(token)) {
     token = (await refreshAccessToken(token)) || token;
   }
 
-  const res = await fetch(apiUrl("/api/realtime/stream"), {
+  const qs = lastEventId ? `?since=${encodeURIComponent(lastEventId)}` : "";
+  const res = await fetch(apiUrl(`/api/realtime/stream${qs}`), {
     headers: { Authorization: `Bearer ${token}`, Accept: "text/event-stream", "Cache-Control": "no-cache" },
     signal,
   });
@@ -72,12 +74,14 @@ async function connectOnce(signal: AbortSignal): Promise<"retry" | "stop"> {
       let eventName = "message";
       const dataLines: string[] = [];
       for (const line of raw.split("\n")) {
-        if (line.startsWith("event:")) eventName = line.slice(6).trim();
+        if (line.startsWith("id:")) lastEventId = line.slice(3).trim();
+        else if (line.startsWith("event:")) eventName = line.slice(6).trim();
         else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
       }
       if (eventName === "ready") {
         // Sau khi kết nối lại, đồng bộ toàn bộ để bù các thay đổi bị lỡ.
-        if (hadConnection) emit({ topic: "resync" });
+        // Có lastEventId thì máy chủ tự gửi bù các sự kiện bị lỡ; chỉ resync khi mất mốc.
+        if (hadConnection && !lastEventId) emit({ topic: "resync" });
         hadConnection = true;
       } else if (eventName === "change" && dataLines.length) {
         try {
@@ -87,8 +91,10 @@ async function connectOnce(signal: AbortSignal): Promise<"retry" | "stop"> {
         } catch {
           // bỏ qua gói tin lỗi
         }
-      } else if (eventName === "reauth") {
-        await refreshAccessToken(getToken());
+      } else if (eventName === "reconnect") {
+        // Máy chủ chủ động đóng (giới hạn thời gian serverless / token sắp hết hạn).
+        await reader.cancel().catch(() => undefined);
+        return "again";
       }
     }
   }
@@ -105,7 +111,7 @@ export function startRealtime(): void {
   (async () => {
     let attempt = 0;
     while (running && !signal.aborted) {
-      let outcome: "retry" | "stop" = "retry";
+      let outcome: "retry" | "stop" | "again" = "retry";
       try {
         outcome = await connectOnce(signal);
         if (connected) attempt = 0;
@@ -114,6 +120,10 @@ export function startRealtime(): void {
       }
       setStatus(false);
       if (outcome === "stop" || signal.aborted) break;
+      if (outcome === "again") {
+        attempt = 0;
+        continue;
+      }
       attempt += 1;
       const delay = Math.min(30_000, 1_000 * 2 ** Math.min(attempt, 5));
       await new Promise((r) => setTimeout(r, delay));
