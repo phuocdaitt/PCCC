@@ -24,6 +24,8 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 if load_dotenv is not None:
     load_dotenv(BASE_DIR / ".env", override=False)
     load_dotenv(BASE_DIR.parent / ".env", override=False)
+    if os.environ.get("VERCEL"):
+        load_dotenv(BASE_DIR / "deploy.env", override=False)
 
 # Vercel/serverless: hệ thống file chỉ đọc, trừ /tmp.
 IS_SERVERLESS = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"))
@@ -45,7 +47,12 @@ GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
 # --- Database (PostgreSQL) ---
 # Theo kế hoạch Ngày 1: "Khởi tạo FastAPI, kết nối PostgreSQL."
 _INSECURE_DATABASE_URL_DEFAULT = "postgresql+asyncpg://pccc_app:pccc_dev_pass@localhost:5432/pccc_db"
-DATABASE_URL = os.environ.get("DATABASE_URL", _INSECURE_DATABASE_URL_DEFAULT).strip()
+DATABASE_URL = (
+    os.environ.get("DATABASE_URL")
+    or os.environ.get("POSTGRES_URL")
+    or os.environ.get("NEON_DATABASE_URL")
+    or _INSECURE_DATABASE_URL_DEFAULT
+).strip()
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql+asyncpg://", 1)
 elif DATABASE_URL.startswith("postgresql://") and not DATABASE_URL.startswith("postgresql+asyncpg://"):

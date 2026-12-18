@@ -22,3 +22,4 @@ slowapi==0.1.9
 
 # Explicitly pin patched framework HTTP layer
 starlette==1.7.0
+python-dotenv==1.2.4
